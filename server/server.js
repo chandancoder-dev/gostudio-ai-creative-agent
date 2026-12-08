@@ -1,51 +1,22 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
-import { agent } from "./client.js";
+import chatRoutes from "./routes/chatRoutes.js";
 
 const app = express();
-
-app.use(cors());
-app.use(express.json());
-
-app.get("/api/health", (req, res) => {
-  res.json({
-    success: true,
-    message: "GoStudio Creative Agent API is running",
-  });
+app.disable("x-powered-by");
+app.use(cors({ origin: process.env.CLIENT_ORIGIN?.split(",") ?? true }));
+app.use(express.json({ limit: "1mb" }));
+app.get("/api/health", (_req, res) =>
+  res.json({ success: true, service: "CreativeFlow AI" }),
+);
+app.use("/api", chatRoutes);
+app.use((error, _req, res, _next) => {
+  console.error("API error:", error);
+  if (res.headersSent) return;
+  res.status(500).json({ error: "Something went wrong. Please try again." });
 });
-
-app.post("/api/chat", async (req, res) => {
-  try {
-    const { prompt } = req.body;
-
-    if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "Please provide a valid prompt.",
-      });
-    }
-
-    const response = await agent.run({
-      input: prompt.trim(),
-    });
-
-    res.json({
-      success: true,
-      response,
-    });
-  } catch (error) {
-    console.error("Agent error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "The AI agent could not complete your request.",
-    });
-  }
-});
-
-const PORT = process.env.PORT || 5000;
-
-app.listen(PORT, () => {
-  console.log(`GoStudio API running on http://localhost:${PORT}`);
-});
+const port = Number(process.env.PORT) || 5000;
+app.listen(port, () =>
+  console.log(`CreativeFlow API listening on http://localhost:${port}`),
+);
