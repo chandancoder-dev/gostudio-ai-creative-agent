@@ -1,3 +1,11 @@
 import { createFalClient } from "@fal-ai/client";
 
-export const agent = createFalClient().agent;
+if (!process.env.FAL_KEY) {
+  throw new Error(
+    "FAL_KEY is required. Add it to server/.env before starting the API.",
+  );
+}
+
+export const agent = createFalClient({
+  credentials: process.env.FAL_KEY,
+}).agent;
