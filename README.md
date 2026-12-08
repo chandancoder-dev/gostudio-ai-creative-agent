@@ -1,68 +1,92 @@
 # CreativeFlow AI
 
-CreativeFlow AI is a chat based creative workspace for turning natural language briefs into images and video. The React interface streams progress from the official fal Agent SDK, keeps fal conversation IDs for follow ups, and shows generated artifacts in the conversation.
+## Version 1 — Implemented (Image Generation & Image Editing)
+
+- **Conversational Image Generation & Editing**: Natural-language image creation and reference-image editing powered by the official `@fal-ai/client` Agent SDK over Server-Sent Events (SSE).
+- **8 GoStudio-Approved Models**:
+  - **Text-to-image (5)**: `fal-ai/flux/schnell`, `fal-ai/flux/dev`, `fal-ai/nano-banana`, `fal-ai/nano-banana-2`, `openai/gpt-image-2`
+  - **Image editing (3)**: `fal-ai/nano-banana/edit`, `fal-ai/nano-banana-2/edit`, `openai/gpt-image-2/edit`
+- **Reference Image Upload**: Attach PNG, JPEG, WebP, or GIF images (up to 8 MB) in the composer; the Express backend uploads them via `falClient.storage.upload` and sends them as `input_image` items.
+- **Direct Image Download & Preview**: Click generated images for a full-size lightbox preview, or click **Save** for direct Blob download (with a secure `/api/download` fallback restricted to `https://*.fal.media`).
+- **GFM Markdown Rendering**: Assistant responses render headings, lists, blockquotes, tables, links, and code blocks via `react-markdown` and `remark-gfm` without `dangerouslySetInnerHTML`.
+- **Workspace Layout & Local History**: Fixed collapsible sidebar, independently scrolling conversation area, anchored prompt composer, mobile slide-out drawer, `conversationId` continuation, and `localStorage` session persistence.
+
+## Version 2 — Planned Future Improvements
+
+1. Video generation
+2. Video editing
+3. Video model selection
+4. Audio generation
+5. 3D generation
+6. Persistent database storage, user authentication, and saved creative skills
+
+---
+
+CreativeFlow AI is a chat-based creative workspace for turning natural-language briefs into generated and edited images. The React frontend streams live progress snapshots from an Express backend that keeps fal credentials isolated on the server.
 
 ## Requirements
 
-- Node.js 22.22 or later
-- npm
-- A fal API key with the Agent permission preset
+- **Node.js** 22.22 or later and **npm**
+- **GoStudio personal fal API key** stored as `FAL_KEY` in `server/.env` (`.env` is ignored by Git)
 
-## Setup
+## Setup & Startup (Windows PowerShell)
 
-1. Configure the API:
+### 1. Configure and start the backend (`server`)
 
-   ```sh
-   cd server
-   npm install
-   cp .env.example .env
-   ```
+Open a PowerShell terminal:
 
-2. Add your key to `server/.env` as `FAL_KEY=...`. Never place this key in frontend code or commit it.
-3. In another terminal:
+```powershell
+cd server
+npm install
+Copy-Item .env.example .env
+```
 
-   ```sh
-   cd client
-   npm install
-   npm run dev
-   ```
+Open `server/.env` in your editor and set `FAL_KEY` to your GoStudio-provided fal API key (never place this key in frontend code, documentation, or Git commits):
 
-4. Start the API from `server`:
+```env
+PORT=5000
+FAL_KEY=your_gostudio_fal_api_key_here
+CLIENT_ORIGIN=http://localhost:5173
+```
 
-   ```sh
-   npm run dev
-   ```
+Start the API server (`nodemon` in development, or `npm start` for plain Node):
 
-Open `http://localhost:5173`. The health endpoint is `http://localhost:5000/api/health`. For production client assets, run `npm run build` from `client`. Configure `CLIENT_ORIGIN` and `PORT` on the server as needed.
+```powershell
+npm run dev
+```
 
-## Version 1 — built
+The API listens on `http://localhost:5000` (`GET /api/health`, `GET /api/models`).
 
-- Responsive dark creative workspace, collapsible sidebar, recent conversations for the current session.
-- Natural language image and video generation using `@fal-ai/client` on the server.
-- Server sent event snapshots with live text, generation phase, input requests, errors, and media artifacts.
-- Follow up prompts use fal conversation IDs; pending input can continue the existing response.
-- In chat image previews, video playback controls, and save links.
-- Enter to send, Shift+Enter for new lines, loading states and retry actions.
-- Request validation, friendly API errors, health endpoint, and server only fal credentials.
+### 2. Install and start the frontend (`client`)
 
-## Version 2 — future improvements
+Open a second PowerShell terminal:
 
-- Image and video reference uploads and external URL attachments.
-- Persistent conversation history and user authentication.
-- Image and video model selection and generation controls.
-- Saved creative skills and OpenUI forms.
-- Audio and 3D generation.
+```powershell
+cd client
+npm install
+npm run dev
+```
 
-## Architecture and trade-offs
+Open `http://localhost:5173`. Available `client/package.json` scripts:
+- `npm run dev` — Start Vite dev server
+- `npm run build` — Build production bundle into `client/dist`
+- `npm run preview` — Preview the production build locally
+- `npm run lint` — Run `oxlint`
+- `npm test` — Run local unit tests (`node --test`)
 
-The browser sends prompts to Express. Express owns fal credentials and streams complete Agent SDK snapshots to the client as server sent events. The UI replaces the current assistant snapshot instead of appending duplicate text. fal conversation IDs support follow ups without a database in Version 1. Chat history currently lasts only for the browser session. Generated URLs follow fal artifact retention rules.
+## Architecture & Trade-offs
 
-## Smoke test
+- **Server-owned credentials**: The browser communicates only with Express (`/api/chat/stream`, `/api/upload`, `/api/download`, `/api/models`, `/api/health`). `FAL_KEY` never leaves `server/`.
+- **Snapshot replacement**: The UI replaces the active assistant message with each incoming Agent SDK snapshot so streamed Markdown and artifacts never duplicate.
+- **Model selection**: Text-to-image models pass `fal.generation_settings_overrides` (`preferredModels["text-to-image"]` and `groups["text-to-image"]`). Because `@fal-ai/client`'s `AgentGenerationTask` does not expose an image-editing task key, editing models pass `[Preferred image editing model: ...]` alongside `input_image`; the fal Agent orchestrator makes final tool-routing decisions.
+- **Local persistence**: Version 1 stores recent threads in `localStorage` instead of a database; media URLs follow fal artifact retention rules.
 
-1. Start both processes and confirm `/api/health` returns `success: true`.
-2. Ask: “Generate a studio product photo of a blue glass perfume bottle.” Confirm progress and the real image artifact appear.
-3. Ask: “Make the lighting warmer.” Confirm the follow up uses the same conversation.
-4. Ask for a short cinematic video; play and save the result.
-5. Stop the API and confirm the chat shows a retryable error.
+## Verification Status
 
-An Agent enabled fal key and network access are required. Real generations may incur fal charges.
+- **Locally tested (no fal credits consumed)**:
+  - `client`: `npm run build` (Vite production bundle), `npm run lint` (`oxlint`, 0 errors), and `npm test` (16/16 unit tests covering chat flow, error handling, and GFM Markdown/streaming/HTML safety).
+  - `server`: `node --check` syntax checks, `FAL_KEY` env loading check, `GET /api/health`, `GET /api/models` (8 models), and HTTP `400` validation on unapproved models, invalid uploads, and untrusted `/api/download` URLs.
+- **Requires live fal credits (manual smoke test)**:
+  1. Select `fal-ai/flux/schnell` and submit an image prompt; verify progress, Markdown output, lightbox preview, and **Save** download.
+  2. Send a follow-up prompt in the same thread to verify `conversationId` continuation.
+  3. Attach a reference image, select `fal-ai/nano-banana/edit`, and submit an edit instruction.

@@ -6,6 +6,8 @@ if (!process.env.FAL_KEY) {
   );
 }
 
-export const agent = createFalClient({
+export const falClient = createFalClient({
   credentials: process.env.FAL_KEY,
-}).agent;
+});
+
+export const agent = falClient.agent;
