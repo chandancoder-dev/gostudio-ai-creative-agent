@@ -1,8 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { downloadMediaFile } from "../services/chatService.js";
 import {
   selectSuggestedPrompt,
   suggestedPrompts,
 } from "../services/creativePrompts.js";
+import { EDITING_MODELS, GENERATION_MODELS } from "../services/models.js";
+import { MarkdownMessage } from "./MarkdownMessage.jsx";
 
 export function Icon({ name, size = 18, ...props }) {
   const paths = {
@@ -202,18 +205,25 @@ export function Sidebar({
     </>
   );
 }
-export function WelcomeScreen({ onPrompt }) {
+export function WelcomeScreen({ onPrompt, onSelectSuggestion }) {
+  const handleCardClick = (item) => {
+    if (typeof onSelectSuggestion === "function") {
+      onSelectSuggestion(item);
+      return;
+    }
+    selectSuggestedPrompt(item.copy, onPrompt);
+  };
   return (
     <div className="welcome">
       <div className="welcome-kicker">
-        <span className="live-dot" /> YOUR CREATIVE PARTNER
+        <span className="live-dot" /> VERSION 1 · IMAGE GENERATION &amp; EDITING
       </div>
       <h1>
         Ideas, meet <span>imagination.</span>
       </h1>
       <p className="welcome-copy">
-        Dream it up. Shape it together. Create images and videos from a simple
-        conversation.
+        Dream it up. Shape it together. Generate and edit studio-grade images
+        from a simple conversation.
       </p>
       <div className="suggestion-grid">
         {suggestedPrompts.map((item, index) => (
@@ -221,7 +231,7 @@ export function WelcomeScreen({ onPrompt }) {
             type="button"
             className={`suggestion-card suggestion-card--${index}`}
             key={item.title}
-            onClick={() => selectSuggestedPrompt(item.copy, onPrompt)}
+            onClick={() => handleCardClick(item)}
           >
             <span className="suggestion-art">
               <Icon name={item.icon} size={21} />
@@ -235,10 +245,54 @@ export function WelcomeScreen({ onPrompt }) {
           </button>
         ))}
       </div>
+      <div className="v2-banner" aria-label="Version 2 roadmap">
+        <span className="v2-badge">VERSION 2 · COMING SOON</span>
+        <span>
+          Video generation, video editing, audio &amp; 3D workflows are planned
+          for Version 2.
+        </span>
+      </div>
     </div>
   );
 }
-function MediaArtifact({ artifact }) {
+function SaveMediaButton({ url, title, mimeType, onError }) {
+  const [downloading, setDownloading] = useState(false);
+
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      await downloadMediaFile({ url, title, mimeType });
+    } catch (error) {
+      onError?.(
+        error instanceof Error
+          ? error.message
+          : "Could not download the generated image.",
+      );
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className="download-button"
+      onClick={handleDownload}
+      disabled={downloading}
+      aria-label={downloading ? "Downloading media" : "Download media"}
+    >
+      {downloading ? (
+        <span className="spinner spinner--sm" />
+      ) : (
+        <Icon name="download" size={16} />
+      )}
+      <span>{downloading ? "Saving..." : "Save"}</span>
+    </button>
+  );
+}
+
+function MediaArtifact({ artifact, onPreview, onDownloadError }) {
   const files = Array.isArray(artifact?.files)
     ? artifact.files.filter(
         (file) => file && typeof file.url === "string" && file.url.length > 0,
@@ -247,6 +301,7 @@ function MediaArtifact({ artifact }) {
   const videoFile = files.find(
     (file) =>
       file.mimeType?.startsWith("video/") ||
+      artifact?.mediaType === "video" ||
       /\.(mp4|webm|mov)(\?|$)/i.test(file.url),
   );
   const file =
@@ -254,51 +309,49 @@ function MediaArtifact({ artifact }) {
     files.find(
       (item) =>
         item.mimeType?.startsWith("image/") ||
+        artifact?.mediaType === "image" ||
         /\.(png|jpe?g|webp|gif)(\?|$)/i.test(item.url),
     ) ??
     files[0];
   if (!file?.url) return null;
+  const title =
+    typeof artifact.title === "string" && artifact.title
+      ? artifact.title
+      : "Your creation";
   return (
     <div className="media-card">
       <div className="media-preview">
         {videoFile ? (
           <video src={videoFile.url} controls playsInline preload="metadata" />
         ) : (
-          <img
-            src={file.url}
-            alt={
-              typeof artifact.title === "string"
-                ? artifact.title
-                : "AI generated artwork"
+          <button
+            type="button"
+            className="media-preview-button"
+            onClick={() =>
+              onPreview?.({ url: file.url, title, mimeType: file.mimeType })
             }
-          />
+            aria-label={`Preview ${title}`}
+          >
+            <img src={file.url} alt={title} />
+          </button>
         )}
       </div>
       <div className="media-meta">
         <div>
           <span className="media-type">{videoFile ? "VIDEO" : "IMAGE"}</span>
-          <span className="media-title">
-            {typeof artifact.title === "string"
-              ? artifact.title
-              : "Your creation"}
-          </span>
+          <span className="media-title">{title}</span>
         </div>
-        <a
-          className="download-button"
-          href={file.url}
-          target="_blank"
-          rel="noreferrer"
-          download
-          aria-label="Download media"
-        >
-          <Icon name="download" size={16} />
-          <span>Save</span>
-        </a>
+        <SaveMediaButton
+          url={file.url}
+          title={title}
+          mimeType={file.mimeType}
+          onError={onDownloadError}
+        />
       </div>
     </div>
   );
 }
-function Message({ message, onRetry }) {
+function Message({ message, onRetry, onPreview, onDownloadError }) {
   const safeText = typeof message.text === "string" ? message.text : "";
   const artifacts = Array.isArray(message.artifacts)
     ? message.artifacts.filter((item) => item && typeof item === "object")
@@ -349,26 +402,43 @@ function Message({ message, onRetry }) {
           {message.role === "user" ? "You" : "CreativeFlow"}
           <span>
             {message.role === "assistant" && message.status === "streaming"
-              ? "Working on it"
+              ? message.progressLabel || "Working on it"
               : ""}
           </span>
         </div>
-        <div className="message-text">
-          {safeText ||
-            (message.status === "streaming" ? (
+        {message.role === "user" && message.attachment?.url && (
+          <div className="user-attachment">
+            <img
+              src={message.attachment.url}
+              alt={message.attachment.fileName || "Reference image"}
+            />
+            <span>{message.attachment.fileName || "Reference image"}</span>
+          </div>
+        )}
+        {message.role === "assistant" ? (
+          safeText ? (
+            <MarkdownMessage content={safeText} />
+          ) : message.status === "streaming" ? (
+            <div className="message-text">
               <span className="typing">
                 <i />
                 <i />
                 <i />
               </span>
-            ) : (
-              ""
-            ))}
-        </div>
+            </div>
+          ) : null
+        ) : (
+          <div className="message-text">{safeText}</div>
+        )}
         {artifacts.length > 0 && (
           <div className="media-grid">
             {artifacts.map((artifact) => (
-              <MediaArtifact key={artifact.id} artifact={artifact} />
+              <MediaArtifact
+                key={artifact.id}
+                artifact={artifact}
+                onPreview={onPreview}
+                onDownloadError={onDownloadError}
+              />
             ))}
           </div>
         )}
@@ -396,11 +466,20 @@ function Message({ message, onRetry }) {
     </article>
   );
 }
-export function ChatMessages({ messages, onRetry }) {
+export function ChatMessages({ messages, onRetry, onDownloadError }) {
   const bottomRef = useRef(null);
+  const [previewMedia, setPreviewMedia] = useState(null);
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages]);
+  useEffect(() => {
+    if (!previewMedia) return;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setPreviewMedia(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewMedia]);
   const safeMessages = Array.isArray(messages)
     ? messages.filter(
         (message) =>
@@ -419,10 +498,47 @@ export function ChatMessages({ messages, onRetry }) {
             }
             message={message}
             onRetry={onRetry}
+            onPreview={setPreviewMedia}
+            onDownloadError={onDownloadError}
           />
         ))}
         <div ref={bottomRef} />
       </div>
+      {previewMedia && (
+        <div
+          className="image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewMedia.title}
+          onClick={() => setPreviewMedia(null)}
+        >
+          <div
+            className="image-lightbox-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <img src={previewMedia.url} alt={previewMedia.title} />
+            <div className="image-lightbox-bar">
+              <span>{previewMedia.title}</span>
+              <div className="image-lightbox-actions">
+                <SaveMediaButton
+                  url={previewMedia.url}
+                  title={previewMedia.title}
+                  mimeType={previewMedia.mimeType}
+                  onError={onDownloadError}
+                />
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => setPreviewMedia(null)}
+                  aria-label="Close preview"
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -432,9 +548,17 @@ export function PromptComposer({
   onChange,
   onSubmit,
   loading,
-  onAttachment,
+  selectedModel,
+  onModelChange,
+  attachment,
+  uploadingAttachment,
+  onSelectFile,
+  onRemoveAttachment,
+  fileInputRef,
 }) {
   const textarea = useRef(null);
+  const localFileRef = useRef(null);
+  const resolvedFileRef = fileInputRef || localFileRef;
   const handleKeyDown = (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -447,6 +571,11 @@ export function PromptComposer({
       textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, 160)}px`;
     }
   }, [value]);
+  const handleFileChange = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) onSelectFile?.(file);
+  };
   return (
     <div className="composer-wrap">
       <form
@@ -456,34 +585,104 @@ export function PromptComposer({
           onSubmit();
         }}
       >
+        {(attachment || uploadingAttachment) && (
+          <div className="attachment-chip">
+            {attachment?.previewUrl || attachment?.url ? (
+              <img
+                src={attachment.previewUrl || attachment.url}
+                alt={attachment.fileName || "Reference"}
+              />
+            ) : (
+              <span className="spinner" />
+            )}
+            <div className="attachment-chip-meta">
+              <strong>
+                {uploadingAttachment
+                  ? "Uploading reference image..."
+                  : attachment?.fileName || "Reference image"}
+              </strong>
+              <small>
+                {uploadingAttachment
+                  ? "Sending to fal storage"
+                  : "Ready for image editing"}
+              </small>
+            </div>
+            {!uploadingAttachment && (
+              <button
+                type="button"
+                className="icon-button attachment-remove"
+                onClick={onRemoveAttachment}
+                aria-label="Remove reference image"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            )}
+          </div>
+        )}
         <textarea
           ref={textarea}
           rows="1"
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Describe what you want to create..."
+          placeholder={
+            attachment
+              ? "Describe how you want to edit this image..."
+              : "Describe what you want to create..."
+          }
           disabled={loading}
           aria-label="Your prompt"
         />
         <div className="composer-tools">
           <div className="composer-hint">
+            <input
+              ref={resolvedFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              onChange={handleFileChange}
+              hidden
+            />
             <button
               type="button"
-              className="icon-button attach-button"
-              onClick={onAttachment}
-              aria-label="Attachments are planned for a future release"
+              className={`icon-button attach-button ${attachment ? "is-attached" : ""}`}
+              onClick={() => resolvedFileRef.current?.click()}
+              disabled={loading || uploadingAttachment}
+              aria-label="Attach reference image for editing"
+              title="Attach reference image (PNG, JPEG, WebP, GIF up to 8 MB)"
             >
               <Icon name="attach" size={17} />
             </button>
-            <span>
+            <select
+              className="model-select"
+              value={selectedModel}
+              onChange={(event) => onModelChange?.(event.target.value)}
+              disabled={loading}
+              aria-label="Select AI model"
+              title="Model preference passed to the fal Agent SDK"
+            >
+              <optgroup label="Image generation">
+                {GENERATION_MODELS.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Image editing">
+                {EDITING_MODELS.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.label}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <span className="composer-kbd-hint">
               <kbd>↵</kbd> to send <b>·</b> <kbd>shift ↵</kbd> new line
             </span>
           </div>
           <button
             className="send-button"
             type="submit"
-            disabled={loading || !value.trim()}
+            disabled={loading || uploadingAttachment || !value.trim()}
             aria-label="Send prompt"
           >
             {loading ? (
@@ -495,7 +694,8 @@ export function PromptComposer({
         </div>
       </form>
       <p className="composer-footnote">
-        CreativeFlow can make mistakes. Review generated work before you use it.
+        CreativeFlow V1 supports image generation &amp; editing. Video workflows
+        coming in V2.
       </p>
     </div>
   );

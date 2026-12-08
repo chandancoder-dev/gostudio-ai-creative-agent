@@ -7,12 +7,62 @@ import {
   WelcomeScreen,
 } from "./components/ChatUI.jsx";
 import { Toast } from "./components/Toast.jsx";
-import { streamChat } from "./services/chatService.js";
+import { streamChat, uploadReferenceImage } from "./services/chatService.js";
 import {
   createConversationTurn,
   getConversationView,
 } from "./services/conversationFlow.js";
+import {
+  DEFAULT_EDITING_MODEL,
+  DEFAULT_GENERATION_MODEL,
+  getModelInfo,
+  isEditingModel,
+} from "./services/models.js";
 import "./App.css";
+
+const STORAGE_CONVERSATIONS_KEY = "creativeflow.conversations.v1";
+const STORAGE_ACTIVE_KEY = "creativeflow.activeId.v1";
+
+function loadSavedConversations() {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_CONVERSATIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.id === "string")
+      .map((item) => ({
+        ...item,
+        messages: Array.isArray(item.messages)
+          ? item.messages.map((msg) =>
+              msg?.status === "streaming"
+                ? {
+                    ...msg,
+                    status: msg.text || msg.artifacts?.length ? "complete" : "error",
+                    error:
+                      msg.error ||
+                      (msg.text || msg.artifacts?.length
+                        ? ""
+                        : "Request was interrupted. Retry to continue."),
+                  }
+                : msg,
+            )
+          : [],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function loadSavedActiveId(savedConversations) {
+  try {
+    const id = window.localStorage.getItem(STORAGE_ACTIVE_KEY);
+    if (id && savedConversations.some((item) => item.id === id)) return id;
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
 
 const createConversation = () => ({
   id: crypto.randomUUID(),
@@ -22,13 +72,21 @@ const createConversation = () => ({
 });
 
 function App() {
-  const [conversations, setConversations] = useState([]);
-  const [activeId, setActiveId] = useState(null);
+  const [conversations, setConversations] = useState(() =>
+    loadSavedConversations(),
+  );
+  const [activeId, setActiveId] = useState(() =>
+    loadSavedActiveId(loadSavedConversations()),
+  );
   const [prompt, setPrompt] = useState("");
+  const [selectedModel, setSelectedModel] = useState(DEFAULT_GENERATION_MODEL);
+  const [attachment, setAttachment] = useState(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [loading, setLoading] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [toast, setToast] = useState(null);
+  const fileInputRef = useRef(null);
   const toastActiveRef = useRef(false);
   const toastCooldownRef = useRef(0);
   const active = conversations.find((item) => item.id === activeId);
@@ -74,10 +132,34 @@ function App() {
       const isNewConversation = !active || options.newConversation;
       const conversation = isNewConversation ? createConversation() : active;
       let assistantId = options.assistantId || options.retry || null;
+      const currentAttachment = options.attachment ?? attachment;
+      const activeModel = options.model ?? selectedModel;
+
+      if (
+        !options.retry &&
+        !options.answerInput &&
+        isEditingModel(activeModel) &&
+        !currentAttachment?.url &&
+        !conversation.conversationId
+      ) {
+        showToast("Attach a reference image first to use an image editing model.");
+        fileInputRef.current?.click();
+        return;
+      }
 
       if (!options.retry && !options.answerInput) {
         const turn = createConversationTurn(text);
         if (!turn) return;
+        const userMessage = currentAttachment?.url
+          ? {
+              ...turn.userMessage,
+              attachment: {
+                url: currentAttachment.url,
+                fileName: currentAttachment.fileName,
+              },
+              model: activeModel,
+            }
+          : { ...turn.userMessage, model: activeModel };
         assistantId = turn.assistantMessage.id;
         setConversations((items) => {
           if (isNewConversation)
@@ -85,7 +167,7 @@ function App() {
               {
                 ...conversation,
                 title: turn.title,
-                messages: [turn.userMessage, turn.assistantMessage],
+                messages: [userMessage, turn.assistantMessage],
               },
               ...items,
             ];
@@ -96,7 +178,7 @@ function App() {
                   title: item.messages.length === 0 ? turn.title : item.title,
                   messages: [
                     ...(Array.isArray(item.messages) ? item.messages : []),
-                    turn.userMessage,
+                    userMessage,
                     turn.assistantMessage,
                   ],
                 }
@@ -127,10 +209,14 @@ function App() {
         updateMessage(conversation.id, assistantId, {
           error: "",
           status: "streaming",
+          progressLabel: "",
         });
       }
 
       setPrompt("");
+      if (!options.retry && !options.answerInput) {
+        setAttachment(null);
+      }
       setLoading(true);
       try {
         await streamChat({
@@ -139,6 +225,8 @@ function App() {
           responseId: options.responseId,
           answerInput: options.answerInput,
           inputRequestId: options.inputRequestId,
+          imageUrl: currentAttachment?.url || "",
+          model: activeModel,
           onSnapshot: (snapshot) => {
             if (snapshot.conversationId)
               setConversations((items) =>
@@ -152,6 +240,7 @@ function App() {
               text: snapshot.outputText,
               artifacts: snapshot.artifacts,
               pendingInputs: snapshot.pendingInputs,
+              progressLabel: snapshot.progressLabel || "",
               status:
                 snapshot.phase === "waiting_for_input"
                   ? "waiting"
@@ -165,10 +254,14 @@ function App() {
             });
           },
         });
-        updateMessage(conversation.id, assistantId, { status: "complete" });
+        updateMessage(conversation.id, assistantId, {
+          status: "complete",
+          progressLabel: "",
+        });
       } catch (error) {
         updateMessage(conversation.id, assistantId, {
           status: "error",
+          progressLabel: "",
           error:
             error instanceof Error
               ? error.message
@@ -178,7 +271,7 @@ function App() {
         setLoading(false);
       }
     },
-    [active, loading, updateMessage],
+    [active, attachment, loading, selectedModel, showToast, updateMessage],
   );
   const submit = useCallback(
     (text = prompt) => runPrompt(text),
@@ -205,23 +298,111 @@ function App() {
         messageId,
         responseId: message.responseId,
       });
-    else
-      runPrompt(
-        messages.filter((item) => item.role === "user").at(-1)?.text || "",
-        { retry: message.id },
-      );
+    else {
+      const lastUser = messages.filter((item) => item.role === "user").at(-1);
+      runPrompt(lastUser?.text || "", {
+        retry: message.id,
+        attachment: lastUser?.attachment ?? null,
+        model: lastUser?.model ?? selectedModel,
+      });
+    }
   };
 
+  const handleSelectFile = useCallback(
+    async (file) => {
+      if (!file || uploadingAttachment || loading) return;
+      const previewUrl = URL.createObjectURL(file);
+      setAttachment({ fileName: file.name, previewUrl, url: "" });
+      setUploadingAttachment(true);
+      try {
+        const uploaded = await uploadReferenceImage(file);
+        setAttachment({
+          fileName: uploaded.fileName || file.name,
+          url: uploaded.url,
+          previewUrl,
+          mimeType: uploaded.mimeType,
+        });
+        if (!isEditingModel(selectedModel)) {
+          setSelectedModel(DEFAULT_EDITING_MODEL);
+          showToast(
+            `Switched to ${getModelInfo(DEFAULT_EDITING_MODEL).label} for image editing.`,
+          );
+        }
+      } catch (error) {
+        URL.revokeObjectURL(previewUrl);
+        setAttachment(null);
+        showToast(
+          error instanceof Error
+            ? error.message
+            : "Could not upload reference image.",
+        );
+      } finally {
+        setUploadingAttachment(false);
+      }
+    },
+    [loading, selectedModel, showToast, uploadingAttachment],
+  );
+
+  const handleRemoveAttachment = useCallback(() => {
+    if (attachment?.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+    setAttachment(null);
+    if (isEditingModel(selectedModel) && !active?.conversationId) {
+      setSelectedModel(DEFAULT_GENERATION_MODEL);
+    }
+  }, [active?.conversationId, attachment, selectedModel]);
+
+  const handleSelectSuggestion = useCallback(
+    (item) => {
+      setPrompt(item.copy);
+      if (item.model) setSelectedModel(item.model);
+      if (item.requiresImage && !attachment) {
+        showToast("Choose a reference image to edit, or adjust the prompt.");
+        fileInputRef.current?.click();
+      }
+    },
+    [attachment, showToast],
+  );
+
+  useEffect(() => {
+    try {
+      const toPersist = conversations.slice(0, 30).map((conv) => ({
+        ...conv,
+        messages: Array.isArray(conv.messages)
+          ? conv.messages.map((msg) =>
+              msg?.attachment?.previewUrl
+                ? {
+                    ...msg,
+                    attachment: {
+                      url: msg.attachment.url,
+                      fileName: msg.attachment.fileName,
+                    },
+                  }
+                : msg,
+            )
+          : [],
+      }));
+      window.localStorage.setItem(
+        STORAGE_CONVERSATIONS_KEY,
+        JSON.stringify(toPersist),
+      );
+      if (activeId) {
+        window.localStorage.setItem(STORAGE_ACTIVE_KEY, activeId);
+      } else {
+        window.localStorage.removeItem(STORAGE_ACTIVE_KEY);
+      }
+    } catch {
+      // Ignore quota or storage errors
+    }
+  }, [activeId, conversations]);
+
   const settings = () =>
-    showToast("Model and workspace settings are planned for a future release.");
+    showToast(
+      `Active model: ${getModelInfo(selectedModel).label}. Switch models anytime in the composer.`,
+    );
   const profileSettings = () =>
     showToast("Profile and sign-in are planned for a future release.");
   const shareConversation = () =>
     showToast("Conversation sharing is planned for a future release.");
-  const attachment = () =>
-    showToast(
-      "Image and video reference uploads are planned for a future release.",
-    );
   const countLabel = useMemo(
     () =>
       `${conversations.length} ${conversations.length === 1 ? "creation" : "creations"}`,
@@ -285,16 +466,29 @@ function App() {
         </header>
         <div className="chat-stage">
           {getConversationView(messages) === "welcome" ? (
-            <WelcomeScreen onPrompt={setPrompt} />
+            <WelcomeScreen
+              onPrompt={setPrompt}
+              onSelectSuggestion={handleSelectSuggestion}
+            />
           ) : (
-            <ChatMessages messages={messages} onRetry={retry} />
+            <ChatMessages
+              messages={messages}
+              onRetry={retry}
+              onDownloadError={showToast}
+            />
           )}
           <PromptComposer
             value={prompt}
             onChange={setPrompt}
             onSubmit={() => submit()}
             loading={loading}
-            onAttachment={attachment}
+            selectedModel={selectedModel}
+            onModelChange={setSelectedModel}
+            attachment={attachment}
+            uploadingAttachment={uploadingAttachment}
+            onSelectFile={handleSelectFile}
+            onRemoveAttachment={handleRemoveAttachment}
+            fileInputRef={fileInputRef}
           />
         </div>
         <footer className="stage-footer">

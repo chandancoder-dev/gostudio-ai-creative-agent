@@ -6,6 +6,7 @@ import chatRoutes from "./routes/chatRoutes.js";
 const app = express();
 app.disable("x-powered-by");
 app.use(cors({ origin: process.env.CLIENT_ORIGIN?.split(",") ?? true }));
+app.use("/api/upload", express.json({ limit: "12mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.get("/api/health", (_req, res) =>
   res.json({ success: true, service: "CreativeFlow AI" }),
