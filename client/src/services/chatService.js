@@ -1,3 +1,5 @@
+import { UnauthorizedError } from "./authService.js";
+
 const API_BASE =
   import.meta.env?.VITE_API_BASE_URL || "http://localhost:5000/api";
 
@@ -147,6 +149,7 @@ export async function uploadReferenceImage(file) {
     response = await fetch(`${API_BASE}/upload`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      credentials: "include",
       body: JSON.stringify({
         dataUrl,
         fileName: file.name,
@@ -157,6 +160,9 @@ export async function uploadReferenceImage(file) {
     throw new Error(
       "Could not reach the CreativeFlow API to upload your image. Check that the server is running.",
     );
+  }
+  if (response.status === 401) {
+    throw new UnauthorizedError();
   }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload?.url) {
@@ -244,11 +250,16 @@ export async function downloadMediaFile({ url, title, mimeType }) {
       url,
       filename: initialFilename,
     });
-    proxyResponse = await fetch(`${API_BASE}/download?${params.toString()}`);
+    proxyResponse = await fetch(`${API_BASE}/download?${params.toString()}`, {
+      credentials: "include",
+    });
   } catch {
     throw new Error(
       "Could not reach the CreativeFlow API to download this image. Check that the server is running.",
     );
+  }
+  if (proxyResponse.status === 401) {
+    throw new UnauthorizedError();
   }
   if (!proxyResponse.ok) {
     const payload = await proxyResponse.json().catch(() => ({}));
@@ -285,6 +296,7 @@ export async function streamChat({
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
+      credentials: "include",
       body: JSON.stringify({
         prompt,
         conversationId,
@@ -299,6 +311,10 @@ export async function streamChat({
     throw new Error(
       "Could not reach the CreativeFlow API. Check that the server is running and retry. Your message is saved.",
     );
+  }
+
+  if (response?.status === 401) {
+    throw new UnauthorizedError();
   }
 
   if (!response || !response.ok) {

@@ -80,6 +80,27 @@ export function Icon({ name, size = 18, ...props }) {
         <path d="m9 18 6-6-6-6" />
       </>
     ),
+    logout: (
+      <>
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+        <polyline points="16 17 21 12 16 7" />
+        <line x1="21" y1="12" x2="9" y2="12" />
+      </>
+    ),
+    eye: (
+      <>
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+        <circle cx="12" cy="12" r="3" />
+      </>
+    ),
+    eyeOff: (
+      <>
+        <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+        <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+        <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+        <line x1="2" y1="2" x2="22" y2="22" />
+      </>
+    ),
   };
   return (
     <svg
@@ -109,6 +130,8 @@ export function Sidebar({
   onSelect,
   onNew,
   onSettings,
+  onLogout,
+  username,
 }) {
   const compact = collapsed && !mobileOpen;
   const closeSidebar = mobileOpen ? onClose : onToggle;
@@ -191,12 +214,22 @@ export function Sidebar({
             <Icon name="settings" />
             {!compact && <span>Settings</span>}
           </button>
+          {onLogout && (
+            <button
+              className="settings-link logout-link"
+              onClick={onLogout}
+              title={compact ? "Log out" : undefined}
+            >
+              <Icon name="logout" />
+              {!compact && <span>Log out</span>}
+            </button>
+          )}
           <div className="profile">
             <div className="avatar-small">CF</div>
             {!compact && (
               <div className="profile-copy">
-                <strong>Creative studio</strong>
-                <small>Personal workspace</small>
+                <strong>{username || "Creative studio"}</strong>
+                <small>Evaluator session</small>
               </div>
             )}
           </div>
@@ -264,11 +297,7 @@ function SaveMediaButton({ url, title, mimeType, onError }) {
     try {
       await downloadMediaFile({ url, title, mimeType });
     } catch (error) {
-      onError?.(
-        error instanceof Error
-          ? error.message
-          : "Could not download the generated image.",
-      );
+      onError?.(error);
     } finally {
       setDownloading(false);
     }

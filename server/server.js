@@ -1,17 +1,39 @@
-import "dotenv/config";
+import "./env.js";
 import express from "express";
 import cors from "cors";
+import authRoutes from "./routes/authRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
+import { requireAuth, validateOrigin } from "./services/authService.js";
 
 const app = express();
 app.disable("x-powered-by");
-app.use(cors({ origin: process.env.CLIENT_ORIGIN?.split(",") ?? true }));
+app.set("trust proxy", 1);
+
+const allowedOrigins = process.env.CLIENT_ORIGIN
+  ? process.env.CLIENT_ORIGIN.split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean)
+  : ["http://localhost:5173", "http://127.0.0.1:5173"];
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    credentials: true,
+  }),
+);
 app.use("/api/upload", express.json({ limit: "12mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.get("/api/health", (_req, res) =>
   res.json({ success: true, service: "CreativeFlow AI" }),
 );
-app.use("/api", chatRoutes);
+app.use("/api", validateOrigin(allowedOrigins));
+app.use("/api/auth", authRoutes);
+app.use("/api", requireAuth, chatRoutes);
 app.use((error, _req, res, _next) => {
   console.error("API error:", error);
   if (res.headersSent) return;

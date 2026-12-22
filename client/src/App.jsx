@@ -6,7 +6,13 @@ import {
   Sidebar,
   WelcomeScreen,
 } from "./components/ChatUI.jsx";
+import { LoginScreen } from "./components/LoginScreen.jsx";
 import { Toast } from "./components/Toast.jsx";
+import {
+  checkSession,
+  logoutEvaluator,
+  UnauthorizedError,
+} from "./services/authService.js";
 import { streamChat, uploadReferenceImage } from "./services/chatService.js";
 import {
   createConversationTurn,
@@ -72,6 +78,11 @@ const createConversation = () => ({
 });
 
 function App() {
+  const [authState, setAuthState] = useState({
+    checking: true,
+    user: null,
+    sessionNotice: "",
+  });
   const [conversations, setConversations] = useState(() =>
     loadSavedConversations(),
   );
@@ -259,6 +270,19 @@ function App() {
           progressLabel: "",
         });
       } catch (error) {
+        if (error instanceof UnauthorizedError || error?.status === 401) {
+          updateMessage(conversation.id, assistantId, {
+            status: "error",
+            progressLabel: "",
+            error: "Session expired. Sign in again to continue.",
+          });
+          setAuthState({
+            checking: false,
+            user: null,
+            sessionNotice: "Your session has expired. Please sign in again.",
+          });
+          return;
+        }
         updateMessage(conversation.id, assistantId, {
           status: "error",
           progressLabel: "",
@@ -331,6 +355,14 @@ function App() {
       } catch (error) {
         URL.revokeObjectURL(previewUrl);
         setAttachment(null);
+        if (error instanceof UnauthorizedError || error?.status === 401) {
+          setAuthState({
+            checking: false,
+            user: null,
+            sessionNotice: "Your session has expired. Please sign in again.",
+          });
+          return;
+        }
         showToast(
           error instanceof Error
             ? error.message
@@ -410,12 +442,81 @@ function App() {
   );
 
   useEffect(() => {
+    let cancelled = false;
+    checkSession()
+      .then((result) => {
+        if (cancelled) return;
+        setAuthState({
+          checking: false,
+          user: result.authenticated ? result.user : null,
+          sessionNotice: "",
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAuthState({ checking: false, user: null, sessionNotice: "" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await logoutEvaluator();
+    setMobileSidebarOpen(false);
+    setAuthState({ checking: false, user: null, sessionNotice: "" });
+  }, []);
+
+  const handleDownloadError = useCallback(
+    (error) => {
+      if (error instanceof UnauthorizedError || error?.status === 401) {
+        setAuthState({
+          checking: false,
+          user: null,
+          sessionNotice: "Your session has expired. Please sign in again.",
+        });
+        return;
+      }
+      showToast(
+        error instanceof Error
+          ? error.message
+          : typeof error === "string"
+            ? error
+            : "Could not download the generated image.",
+      );
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
     const closeOnEscape = (event) => {
       if (event.key === "Escape") setMobileSidebarOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, []);
+
+  if (authState.checking) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-checking">
+          <span className="spinner" />
+          <span>Checking session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authState.user) {
+    return (
+      <LoginScreen
+        initialNotice={authState.sessionNotice}
+        onAuthenticated={(user) =>
+          setAuthState({ checking: false, user, sessionNotice: "" })
+        }
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -429,6 +530,8 @@ function App() {
         onSelect={selectConversation}
         onNew={newChat}
         onSettings={settings}
+        onLogout={handleLogout}
+        username={authState.user.username}
       />
       <main className="main-panel">
         <header className="chat-header">
@@ -474,7 +577,7 @@ function App() {
             <ChatMessages
               messages={messages}
               onRetry={retry}
-              onDownloadError={showToast}
+              onDownloadError={handleDownloadError}
             />
           )}
           <PromptComposer
