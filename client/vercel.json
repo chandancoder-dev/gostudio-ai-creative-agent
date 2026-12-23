@@ -1,8 +1,9 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "https://creativeflow-ai-api.vercel.app/"
+      "source": "/api/:path*",
+      "destination": "https://creativeflow-ai-api.vercel.app/api/:path*"
     }
   ]
 }
