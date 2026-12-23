@@ -1,13 +1,55 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
+import { Redis } from "@upstash/redis";
 
 export const SESSION_COOKIE_NAME = "cf_session";
 export const SESSION_TTL_MS = 1000 * 60 * 60 * 8; // 8 hours
+export const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
 const LOGIN_WINDOW_MS = 1000 * 60 * 15; // 15 minutes
+const LOGIN_WINDOW_SECONDS = Math.floor(LOGIN_WINDOW_MS / 1000);
 const MAX_LOGIN_ATTEMPTS = 5;
 
-const sessions = new Map();
-const loginAttempts = new Map();
+const memorySessions = new Map();
+const memoryLoginAttempts = new Map();
+
+let cachedRedis = null;
+let cachedRedisKey = "";
+let testRedisOverride;
+
+function isProductionRuntime() {
+  return process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
+}
+
+function getRedisCredentials() {
+  const url =
+    process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "";
+  const token =
+    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "";
+  return { url: url.trim(), token: token.trim() };
+}
+
+export function isRedisConfigured() {
+  if (testRedisOverride !== undefined) return Boolean(testRedisOverride);
+  const { url, token } = getRedisCredentials();
+  return Boolean(url && token);
+}
+
+function getRedisClient() {
+  if (testRedisOverride !== undefined) return testRedisOverride;
+  const { url, token } = getRedisCredentials();
+  if (!url || !token) return null;
+  const cacheKey = `${url}::${token}`;
+  if (!cachedRedis || cachedRedisKey !== cacheKey) {
+    cachedRedis = new Redis({ url, token });
+    cachedRedisKey = cacheKey;
+  }
+  return cachedRedis;
+}
+
+export function isSessionStoreReady() {
+  if (isRedisConfigured()) return true;
+  return !isProductionRuntime();
+}
 
 function getAuthConfig() {
   const username = process.env.EVALUATOR_USERNAME || "";
@@ -19,7 +61,9 @@ function getAuthConfig() {
 
 export function isAuthConfigured() {
   const { username, passwordHash, password, secret } = getAuthConfig();
-  return Boolean(username && (passwordHash || password) && secret);
+  return Boolean(
+    username && (passwordHash || password) && secret && isSessionStoreReady(),
+  );
 }
 
 function sha256(value) {
@@ -96,7 +140,15 @@ export function parseCookies(cookieHeader) {
   return cookies;
 }
 
-export function createSession(username, ttlMs = SESSION_TTL_MS) {
+function sessionKey(sessionId) {
+  return `cf:session:${sessionId}`;
+}
+
+function rateLimitKey(ip) {
+  return `cf:ratelimit:login:${ip}`;
+}
+
+export async function createSession(username, ttlMs = SESSION_TTL_MS) {
   const { secret } = getAuthConfig();
   if (!secret) {
     throw new Error("SESSION_SECRET must be configured.");
@@ -104,48 +156,90 @@ export function createSession(username, ttlMs = SESSION_TTL_MS) {
   const sessionId = crypto.randomBytes(32).toString("hex");
   const now = Date.now();
   const expiresAt = now + ttlMs;
-  sessions.set(sessionId, { username, createdAt: now, expiresAt });
+  const payload = { username, createdAt: now, expiresAt };
+
+  const redis = getRedisClient();
+  if (redis) {
+    const ttlSec = Math.max(1, Math.ceil(ttlMs / 1000));
+    await redis.set(sessionKey(sessionId), JSON.stringify(payload), {
+      ex: ttlSec,
+    });
+  } else {
+    if (isProductionRuntime()) {
+      throw new Error("Redis session store is required in production.");
+    }
+    memorySessions.set(sessionId, payload);
+  }
+
   return {
     token: encodeSessionToken(sessionId, secret),
     expiresAt,
   };
 }
 
-export function getSessionFromRequest(req) {
+export async function getSessionFromRequest(req) {
   const { secret } = getAuthConfig();
   if (!secret) return null;
   const cookies = parseCookies(req.headers?.cookie);
   const token = cookies[SESSION_COOKIE_NAME];
   const sessionId = decodeSessionToken(token, secret);
   if (!sessionId) return null;
-  const session = sessions.get(sessionId);
-  if (!session) return null;
-  if (Date.now() > session.expiresAt) {
-    sessions.delete(sessionId);
+
+  const redis = getRedisClient();
+  let session = null;
+  if (redis) {
+    const raw = await redis.get(sessionKey(sessionId));
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      try {
+        session = JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    } else if (typeof raw === "object") {
+      session = raw;
+    }
+  } else {
+    if (isProductionRuntime()) return null;
+    session = memorySessions.get(sessionId) ?? null;
+  }
+
+  if (!session || typeof session.username !== "string") return null;
+  if (Date.now() > Number(session.expiresAt || 0)) {
+    if (redis) {
+      await redis.del(sessionKey(sessionId)).catch(() => {});
+    } else {
+      memorySessions.delete(sessionId);
+    }
     return null;
   }
   return { sessionId, ...session };
 }
 
-export function destroySessionFromRequest(req) {
+export async function destroySessionFromRequest(req) {
   const { secret } = getAuthConfig();
   if (!secret) return false;
   const cookies = parseCookies(req.headers?.cookie);
   const token = cookies[SESSION_COOKIE_NAME];
   const sessionId = decodeSessionToken(token, secret);
   if (!sessionId) return false;
-  return sessions.delete(sessionId);
+
+  const redis = getRedisClient();
+  if (redis) {
+    const deleted = await redis.del(sessionKey(sessionId));
+    return Number(deleted) > 0;
+  }
+  if (isProductionRuntime()) return false;
+  return memorySessions.delete(sessionId);
 }
 
 export function getSessionCookieOptions() {
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd = isProductionRuntime();
   const sameSiteEnv = process.env.COOKIE_SAME_SITE?.toLowerCase();
   const sameSite =
     sameSiteEnv === "none" || sameSiteEnv === "lax" || sameSiteEnv === "strict"
       ? sameSiteEnv
-      : isProd && process.env.CLIENT_ORIGIN
-        ? "none"
-        : "lax";
+      : "lax";
   return {
     httpOnly: true,
     secure: isProd || sameSite === "none",
@@ -163,12 +257,30 @@ export function getClientIp(req) {
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
-export function checkLoginRateLimit(ip) {
+export async function checkLoginRateLimit(ip) {
+  const redis = getRedisClient();
+  if (redis) {
+    const key = rateLimitKey(ip);
+    const count = Number((await redis.get(key)) || 0);
+    if (count >= MAX_LOGIN_ATTEMPTS) {
+      const ttl = Number(await redis.ttl(key));
+      return {
+        allowed: false,
+        retryAfterSec: ttl > 0 ? ttl : LOGIN_WINDOW_SECONDS,
+      };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  if (isProductionRuntime()) {
+    throw new Error("Redis rate-limit store is required in production.");
+  }
+
   const now = Date.now();
-  const entry = loginAttempts.get(ip);
+  const entry = memoryLoginAttempts.get(ip);
   if (!entry) return { allowed: true, retryAfterSec: 0 };
   if (now - entry.windowStart > LOGIN_WINDOW_MS) {
-    loginAttempts.delete(ip);
+    memoryLoginAttempts.delete(ip);
     return { allowed: true, retryAfterSec: 0 };
   }
   if (entry.count >= MAX_LOGIN_ATTEMPTS) {
@@ -180,38 +292,69 @@ export function checkLoginRateLimit(ip) {
   return { allowed: true, retryAfterSec: 0 };
 }
 
-export function recordFailedLogin(ip) {
+export async function recordFailedLogin(ip) {
+  const redis = getRedisClient();
+  if (redis) {
+    const key = rateLimitKey(ip);
+    const count = await redis.incr(key);
+    if (Number(count) === 1) {
+      await redis.expire(key, LOGIN_WINDOW_SECONDS);
+    }
+    return;
+  }
+
+  if (isProductionRuntime()) return;
+
   const now = Date.now();
-  const entry = loginAttempts.get(ip);
+  const entry = memoryLoginAttempts.get(ip);
   if (!entry || now - entry.windowStart > LOGIN_WINDOW_MS) {
-    loginAttempts.set(ip, { count: 1, windowStart: now });
+    memoryLoginAttempts.set(ip, { count: 1, windowStart: now });
     return;
   }
   entry.count += 1;
 }
 
-export function clearLoginRateLimit(ip) {
-  loginAttempts.delete(ip);
+export async function clearLoginRateLimit(ip) {
+  const redis = getRedisClient();
+  if (redis) {
+    await redis.del(rateLimitKey(ip));
+    return;
+  }
+  memoryLoginAttempts.delete(ip);
 }
 
-export function requireAuth(req, res, next) {
-  const session = getSessionFromRequest(req);
-  if (!session) {
+export async function requireAuth(req, res, next) {
+  try {
+    const session = await getSessionFromRequest(req);
+    if (!session) {
+      return res.status(401).json({
+        error: "Authentication required. Please sign in to continue.",
+      });
+    }
+    req.user = { username: session.username };
+    return next();
+  } catch (error) {
+    console.error("Session verification error:", error);
     return res.status(401).json({
       error: "Authentication required. Please sign in to continue.",
     });
   }
-  req.user = { username: session.username };
-  return next();
 }
 
 export function validateOrigin(allowedOrigins) {
-  const allowAll = !allowedOrigins || allowedOrigins.length === 0;
+  const list = Array.isArray(allowedOrigins) ? allowedOrigins : [];
   return (req, res, next) => {
     if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
       return next();
     }
-    if (allowAll) return next();
+    if (list.length === 0) {
+      if (isProductionRuntime()) {
+        return res.status(403).json({
+          error: "Request origin is not allowed.",
+        });
+      }
+      return next();
+    }
     const originHeader = req.headers?.origin;
     const refererHeader = req.headers?.referer;
     let requestOrigin = "";
@@ -224,10 +367,10 @@ export function validateOrigin(allowedOrigins) {
         requestOrigin = "";
       }
     }
-    if (!requestOrigin && process.env.NODE_ENV !== "production") {
+    if (!requestOrigin && !isProductionRuntime()) {
       return next();
     }
-    if (!requestOrigin || !allowedOrigins.includes(requestOrigin)) {
+    if (!requestOrigin || !list.includes(requestOrigin)) {
       return res.status(403).json({
         error: "Request origin is not allowed.",
       });
@@ -236,7 +379,12 @@ export function validateOrigin(allowedOrigins) {
   };
 }
 
+export function _setRedisClientForTest(client) {
+  testRedisOverride = client;
+}
+
 export function _clearAuthStoresForTest() {
-  sessions.clear();
-  loginAttempts.clear();
+  memorySessions.clear();
+  memoryLoginAttempts.clear();
+  testRedisOverride = undefined;
 }

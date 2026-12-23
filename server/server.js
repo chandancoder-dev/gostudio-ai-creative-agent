@@ -9,11 +9,14 @@ const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
+const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
 const allowedOrigins = process.env.CLIENT_ORIGIN
   ? process.env.CLIENT_ORIGIN.split(",")
       .map((origin) => origin.trim())
       .filter(Boolean)
-  : ["http://localhost:5173", "http://127.0.0.1:5173"];
+  : isProd
+    ? []
+    : ["http://localhost:5173", "http://127.0.0.1:5173"];
 
 app.use(
   cors({
@@ -39,7 +42,12 @@ app.use((error, _req, res, _next) => {
   if (res.headersSent) return;
   res.status(500).json({ error: "Something went wrong. Please try again." });
 });
-const port = Number(process.env.PORT) || 5000;
-app.listen(port, () =>
-  console.log(`CreativeFlow API listening on http://localhost:${port}`),
-);
+
+if (!process.env.VERCEL && !process.env.DISABLE_AUTO_LISTEN) {
+  const port = Number(process.env.PORT) || 5000;
+  app.listen(port, () =>
+    console.log(`CreativeFlow API listening on http://localhost:${port}`),
+  );
+}
+
+export default app;

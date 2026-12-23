@@ -56,7 +56,9 @@ router.get("/download", async (req, res) => {
     });
   }
   try {
-    const upstream = await fetch(rawUrl);
+    const upstream = await fetch(rawUrl, {
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!upstream.ok) {
       return res.status(502).json({
         error: `Could not download media (HTTP ${upstream.status}).`,
@@ -73,6 +75,11 @@ router.get("/download", async (req, res) => {
     });
     res.send(Buffer.from(arrayBuffer));
   } catch (error) {
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+      return res.status(504).json({
+        error: "Timed out while retrieving the generated media.",
+      });
+    }
     console.error("Media download failed:", error);
     res.status(502).json({
       error: "Could not retrieve the generated media for download.",

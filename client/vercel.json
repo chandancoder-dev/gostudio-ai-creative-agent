@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "https://YOUR_BACKEND_VERCEL_DOMAIN/api/$1"
+    }
+  ]
+}
